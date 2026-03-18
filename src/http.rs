@@ -1,6 +1,7 @@
 use wasi::http::outgoing_handler;
 pub use wasi::http::types::*;
 
+#[non_exhaustive]
 struct Http {}
 
 impl Http {
