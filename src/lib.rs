@@ -1,3 +1,5 @@
+pub mod http;
+
 use std::{
     env,
     sync::{
@@ -20,7 +22,6 @@ use psp_types::{
 };
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
-use wasi_experimental_http::Response;
 
 pub static PLUGIN_RPC: Lazy<PluginServerRpcHandler> = Lazy::new(PluginServerRpcHandler::new);
 
@@ -82,19 +83,6 @@ pub struct PluginServerRpcHandler {
     rx: Receiver<PluginServerRpc>,
     tx: Sender<PluginServerRpc>,
     id: Arc<AtomicU64>,
-}
-
-pub struct Http {}
-
-impl Http {
-    pub fn get(url: &str) -> Result<Response> {
-        let req = http::request::Builder::new()
-            .method(http::Method::GET)
-            .uri(url)
-            .body(None)?;
-        let resp = wasi_experimental_http::request(req)?;
-        Ok(resp)
-    }
 }
 
 #[macro_export]
