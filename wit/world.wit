@@ -1,0 +1,11 @@
+package lapce:plugin;
+
+interface host {
+    host-handle-rpc: func();
+    host-handle-stderr: func();
+}
+
+world plugin {
+    import host;
+    export handle-rpc: func();
+}

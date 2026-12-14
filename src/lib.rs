@@ -2,28 +2,28 @@ pub mod http;
 
 use std::{
     env,
+    io::Write,
     sync::{
+        Arc, LazyLock,
         atomic::{AtomicU64, Ordering},
-        Arc,
     },
 };
 
-use anyhow::Result;
 use crossbeam_channel::{Receiver, Sender};
 use jsonrpc_lite::{Id, JsonRpc};
-use once_cell::sync::Lazy;
 pub use psp_types;
 use psp_types::{
-    lsp_types::{
-        notification::{LogMessage, ShowMessage},
-        DocumentFilter, DocumentSelector, LogMessageParams, MessageType, ShowMessageParams, Url,
-    },
     Notification, Request, StartLspServer, StartLspServerParams,
+    lsp_types::{
+        DocumentFilter, DocumentSelector, LogMessageParams, MessageType, ShowMessageParams, Url,
+        notification::{LogMessage, ShowMessage},
+    },
 };
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-pub static PLUGIN_RPC: Lazy<PluginServerRpcHandler> = Lazy::new(PluginServerRpcHandler::new);
+pub static PLUGIN_RPC: LazyLock<PluginServerRpcHandler> =
+    LazyLock::new(PluginServerRpcHandler::new);
 
 /// Helper struct abstracting environment variables
 /// names used in lapce to provide revelant host
@@ -88,25 +88,27 @@ pub struct PluginServerRpcHandler {
 #[macro_export]
 macro_rules! register_plugin {
     ($t:ty) => {
-        thread_local! {
-            static STATE: std::cell::RefCell<$t> = std::cell::RefCell::new(Default::default());
-        }
+        fn main() {
+            use std::io::BufRead;
 
-        fn main() {}
-
-        #[no_mangle]
-        pub fn handle_rpc() {
-            if let Ok(rpc) = $crate::parse_stdin() {
-                match rpc {
-                    $crate::PluginServerRpc::Request { id, method, params } => {
-                        STATE.with(|state| {
-                            state.borrow_mut().handle_request(id, method, params);
-                        });
-                    }
-                    $crate::PluginServerRpc::Notification { method, params } => {
-                        STATE.with(|state| {
-                            state.borrow_mut().handle_notification(method, params);
-                        });
+            let mut state = <$t>::default();
+            let stdin = std::io::stdin();
+            for line in stdin.lock().lines() {
+                let Ok(line) = line else {
+                    // stdin closed (EOF)
+                    break;
+                };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if let Ok(rpc) = $crate::parse_line(&line) {
+                    match rpc {
+                        $crate::PluginServerRpc::Request { id, method, params } => {
+                            state.handle_request(id, method, params);
+                        }
+                        $crate::PluginServerRpc::Notification { method, params } => {
+                            state.handle_notification(method, params);
+                        }
                     }
                 }
             }
@@ -132,29 +134,6 @@ impl PluginServerRpcHandler {
         for rpc in &self.rx {
             // match rpc {}
         }
-    }
-
-    // fn handle_server_request(&self) {
-    //     if let Ok(value) = object_from_stdin::<Value>() {
-    //         let _ = self.tx.send(PluginServerRpc::Request(value));
-    //     }
-    // }
-
-    // fn handle_server_notification(&self) {
-    //     if let Ok(value) = object_from_stdin::<Value>() {
-    //         let _ = self.tx.send(PluginServerRpc::Notification(value));
-    //     }
-    // }
-
-    // fn handle_rpc(&self) {
-    //     if let Ok(value) = object_from_stdin::<Value>() {
-    //         let _ = self.tx.send(PluginServerRpc::Notification(value));
-    //     }
-    // }
-
-    pub fn stderr(&self, msg: &str) {
-        eprintln!("{}", msg);
-        unsafe { host_handle_stderr() };
     }
 
     pub fn window_log_message(&self, kind: MessageType, message: String) {
@@ -198,18 +177,6 @@ impl PluginServerRpcHandler {
     }
 }
 
-// pub fn handle_server_request() {
-//     PLUGIN_RPC.handle_server_request();
-// }
-
-// pub fn handle_server_notification() {
-//     PLUGIN_RPC.handle_server_notification();
-// }
-
-// pub fn handle_rpc() {
-//     PLUGIN_RPC.handle_rpc();
-// }
-
 fn number_from_id(id: &Id) -> u64 {
     match *id {
         Id::Num(n) => n as u64,
@@ -220,10 +187,8 @@ fn number_from_id(id: &Id) -> u64 {
     }
 }
 
-pub fn parse_stdin() -> Result<PluginServerRpc, serde_json::Error> {
-    let mut msg = String::new();
-    std::io::stdin().read_line(&mut msg).unwrap();
-    let rpc = match JsonRpc::parse(&msg) {
+pub fn parse_line(msg: &str) -> Result<PluginServerRpc, serde_json::Error> {
+    let rpc = match JsonRpc::parse(msg) {
         Ok(value @ JsonRpc::Request(_)) => {
             let id = number_from_id(&value.get_id().unwrap());
             PluginServerRpc::Request {
@@ -256,7 +221,9 @@ pub fn object_from_stdin<T: DeserializeOwned>() -> Result<T, serde_json::Error> 
 }
 
 pub fn object_to_stdout(object: &impl Serialize) {
-    println!("{}", serde_json::to_string(object).unwrap());
+    let mut stdout = std::io::stdout();
+    writeln!(stdout, "{}", serde_json::to_string(object).unwrap()).unwrap();
+    stdout.flush().unwrap();
 }
 
 fn send_host_notification(method: &str, params: &Value) {
@@ -265,7 +232,6 @@ fn send_host_notification(method: &str, params: &Value) {
         "method": method,
         "params": params,
     }));
-    unsafe { host_handle_rpc() };
 }
 
 fn send_host_request(id: u64, method: &str, params: &Value) {
@@ -275,11 +241,4 @@ fn send_host_request(id: u64, method: &str, params: &Value) {
         "method": method,
         "params": params,
     }));
-    unsafe { host_handle_rpc() };
-}
-
-#[link(wasm_import_module = "lapce")]
-extern "C" {
-    fn host_handle_rpc();
-    fn host_handle_stderr();
 }
